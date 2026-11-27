@@ -376,7 +376,7 @@ def test_gui_home(client):
     status, body = client.get("/")
     assert status == 200
     assert b"cloud-inpaint" in body
-    assert b"Magic Wand" in body
+    assert b"Magic wand" in body and b"Lasso" in body and b"Try the demo" in body
 
 
 def test_gui_load_and_view(client, tmp_path):
@@ -405,8 +405,11 @@ def test_gui_magic_wand_and_inpaint_and_save(client, tmp_path):
     assert st == 200 and r["ok"]
     W, H = r["stats"]["width"], r["stats"]["height"]
 
-    # wand on the ghost (wall center; ghost occupies the middle)
-    r, st = client.post("/api/magic-wand", {"u": W // 2, "v": H // 2 - 8, "tolerance": 45})
+    # wand on the ghost: seed at the most hi-vis (yellow-green) pixel of the view
+    view = np.asarray(Image.open(io.BytesIO(_mask_b64_to_png_bytes(r["png"]))).convert("RGB"))
+    hivis = view[:, :, 1].astype(int) - view[:, :, 2].astype(int)
+    v_seed, u_seed = np.unravel_index(int(np.argmax(hivis)), hivis.shape)
+    r, st = client.post("/api/magic-wand", {"u": int(u_seed), "v": int(v_seed), "tolerance": 45})
     assert st == 200 and r["ok"], r
     assert r["pixels"] > 10 and r["points"] > 10
     mask_png = _mask_b64_to_png_bytes(r["png"])
@@ -449,7 +452,7 @@ def test_gui_auto_detect(client):
     assert st == 200 and r["ok"]
     r, st = client.post("/api/auto-detect", {"threshold": None, "dilate": 3})
     assert st == 200 and r["ok"], r
-    # the bright orange vest must register as a blob
+    # the hi-vis vest must register as a blob
     assert r["points"] > 500
 
 

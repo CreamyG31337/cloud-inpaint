@@ -74,8 +74,9 @@ def build_parser() -> argparse.ArgumentParser:
     pi.add_argument("--auto-detect", action="store_true",
                     help="detect obvious color-ghost blobs automatically")
     pi.add_argument("--threshold", type=float, default=None,
-                    help="auto-detect sensitivity in 0..255 color-distance units; "
-                         "lower finds more (default: robust auto threshold)")
+                    help="auto-detect sensitivity: how much more saturated than the "
+                         "surrounding surface a pixel must be, in 0..255 units; "
+                         "lower finds more [default: 46]")
     pi.add_argument("--min-area", type=int, default=30,
                     help="auto-detect minimum blob area in pixels [default: 30]")
     pi.add_argument("--dilate", type=int, default=0,
@@ -119,17 +120,35 @@ def build_parser() -> argparse.ArgumentParser:
 # Rendering helpers
 # --------------------------------------------------------------------------
 
+def _display_fill(image: np.ndarray, occupied: np.ndarray):
+    """Display only: give isolated empty cells (>= 5 of 8 neighbours occupied)
+    the mean of their neighbours, so sampling speckle on a slightly rotated
+    plane does not pepper the view with dark dots.  Larger gaps stay dark.
+    Returns (image, shown) where ``shown`` marks cells that get a colour."""
+    k = np.ones((3, 3))
+    k[1, 1] = 0
+    occ = occupied.astype(np.float64)
+    n = ndimage.convolve(occ, k, mode="constant")
+    speck = ~occupied & (n >= 5)
+    if not speck.any():
+        return image, occupied
+    out = image.copy()
+    for c in range(3):
+        s = ndimage.convolve(image[:, :, c] * occ, k, mode="constant")
+        out[:, :, c][speck] = s[speck] / n[speck]
+    return out, occupied | speck
+
+
 def view_to_u8(view: View) -> np.ndarray:
     """Float view image -> 8-bit PNG array; empty cells get a dark tone."""
-    img = np.rint(np.clip(view.image, 0, 1) * 255.0).astype(np.uint8)
-    img[~view.occupied] = EMPTY_COLOR
-    return img
+    return image_to_u8(view.image, view.occupied)
 
 
 def image_to_u8(image: np.ndarray, occupied: np.ndarray) -> np.ndarray:
-    """Inpainted float image -> 8-bit PNG array (same empty-cell tone)."""
+    """Float image -> 8-bit PNG array (empty cells dark, specks filled)."""
+    image, shown = _display_fill(image, occupied)
     img = np.rint(np.clip(image, 0, 1) * 255.0).astype(np.uint8)
-    img[~occupied] = EMPTY_COLOR
+    img[~shown] = EMPTY_COLOR
     return img
 
 

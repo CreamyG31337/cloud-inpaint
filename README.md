@@ -15,11 +15,14 @@ and writes the repaired colors back to the exact masked points.
 intensity, classification, return numbers, GPS time and every unmasked
 point's RGB stay **bit-for-bit identical** in the output file.
 
-![before and after inpainting a ghost person from a synthetic wall](docs/example_before_after.png)
+![before, smooth fill and clone fill of a brick facade with a hi-vis ghost](docs/example_before_after.png)
 
-*Synthetic demo wall (made-up coordinates around N 1000 / E 2000 / Z 100)
-with a bright "ghost person" painted onto the RGB; right half is after
-`cloud-inpaint inpaint` with `--mask-box`.*
+*The GUI's demo scan: a synthetic brick facade (made-up coordinates around
+E 2000 / N 2000 / Z 100) with a semi-transparent hi-vis worker and a red
+motion smear painted onto the RGB. Left: before. Middle: smooth fill.
+Right: the default clone fill, which keeps the brick courses aligned.*
+
+**Easiest start:** `python -m cloud_inpaint gui`, then click **Try the demo scan**.
 
 ## Installation
 
@@ -90,32 +93,36 @@ Masks are defined on the projected view. Multiple sources can be combined
 ### Automatic detection
 
 ```bash
-python -m cloud_inpaint inpaint scan.laz cleaned.laz --auto-detect \
-    --threshold 60 --dilate 3 --min-area 50
+python -m cloud_inpaint inpaint scan.laz cleaned.laz --auto-detect     --threshold 46 --dilate 3 --min-area 50
 ```
 
-`--auto-detect` scores every occupied pixel by its color deviation from both
-the local median and the global background, thresholds robustly (median +
-6 MAD-scaled sigma, or `--threshold` in 0–255 units for manual control),
-applies morphological opening/closing, drops connected components smaller
-than `--min-area` pixels, and returns the blobs as the mask. It is meant for
-*obvious* ghosts — a bright vest on grey concrete. Subtle artifacts are
-better handled by painting a mask by hand.
+`--auto-detect` looks for colours that are clearly **more saturated** than the
+surrounding surface: hi-vis vests, hard hats, safety orange, painted
+vehicles. It compares each pixel's chroma with a coarse local median
+(clamped to the scene's own chroma range), then cleans up with
+closing/opening, fills holes and drops blobs smaller than `--min-area`.
+Brightness alone does not trigger it, so white window frames, dark glass and
+mortar lines are left alone. Dull ghosts (dark trousers, grey cars) are not
+found. Mark those by hand, or add to the detected mask with a lasso in the
+GUI. `--threshold` is in 0-255 chroma units (default 46); lower finds more.
 
 `--dilate N` grows the final mask by N pixels as a safety margin; always use
 a couple of pixels with `--auto-detect` so blob edges are fully covered.
 
 ## What the inpainter does
 
-1. **Multi-scale pyramid fill** — pull-push interpolation across an image
-   pyramid seeds even large holes with plausible colors.
-2. **Harmonic relaxation** — iterative Laplace smoothing restricted to the
-   masked region relaxes the fill towards a smooth membrane interpolation of
-   the known border, so ghost silhouettes leave no shading gradients.
-3. **Grain matching** (on by default, `--no-texture` to disable) — the
-   high-frequency texture statistics of the unmasked ring are measured and
-   re-injected, so painted-over concrete or rock doesn't look flat and
-   plastic. The grain is seeded deterministically for reproducible runs.
+Each separate blob in the mask is filled on its own, on a crop around it:
+
+1. **Clone (default)** -- an FFT search over every shift finds the source
+   region that best matches the ring of real pixels around the hole and fully
+   covers it. The hole is copied from there, then **Poisson-corrected**: the
+   colour difference along the border is spread smoothly across the hole, so
+   the copy picks up the local lighting with no seam. Real texture comes
+   along with it, and on regular surfaces (brick, block, cladding, paving)
+   the best shift is a multiple of the pattern, so joints line up.
+2. **Smooth fallback** -- for holes too big to find a clean source (or
+   `--no-texture` / *Fill style: Smooth* in the GUI): pyramid pull-push fill,
+   harmonic relaxation, then grain matched to the surrounding ring.
 
 Both 8-bit-range and full 16-bit LAS colors are supported: colors are
 normalized to [0, 1] for the fill and written back with the correct integer
@@ -181,27 +188,33 @@ as long as the view had a bbox.
 python -m cloud_inpaint gui [scan.laz] [--port 8765] [--no-browser]
 ```
 
-Opens a self-contained dark-mode web app (stdlib HTTP server, zero external
-dependencies) at `http://127.0.0.1:8765/`:
+Opens a self-contained web app (stdlib HTTP server, no external assets) at
+`http://127.0.0.1:8765/`. The sidebar walks through four steps:
 
-- **Load Demo** — one click generates a synthetic textured concrete wall with
-  an orange/blue ghost "person" so anyone can try the tool immediately.
-- **Open LAZ path** — type a server-side path to open your own cloud.
-- **Mode** — Plane (auto PCA / top-down XY / XZ / YZ) or Spherical; pixel
-  size; for huge clouds the view automatically becomes a coarse overview.
-- **Brush / Eraser** with a size slider, **Magic Wand** with a tolerance
-  slider (server-side contiguous flood fill), **Auto-Detect** blob finder,
-  **Undo**, **Clear Mask**.
-- **Zoom Box** — drag a rectangle on a huge cloud to switch that region to
-  full resolution (streaming `load_roi`); **Reset Zoom** returns to the
-  overview.
-- **Inpaint** — previews the fill immediately, with a draggable **before/after
-  split divider** to compare with the original.
-- **Save Cleaned LAZ** — writes the result via streaming RGB updates;
-  refuses to save from an overview (zoom first) and refuses to overwrite the
-  input without confirmation.
-- Status bar: total points, points in view/ROI, grid dimensions, effective
-  pixel size, and masked point count.
+1. **Open a scan** -- **Try the demo scan** builds a brick facade with a
+   hi-vis worker and a red motion smear; or type the path of your own
+   `.las`/`.laz`. A file passed on the command line opens straight away.
+   The pixel size is suggested from the point spacing in the header;
+   *View settings* has the projection (best-fit plane, top-down, X-Z, Y-Z,
+   panorama from the scanner station).
+2. **Mark the ghost** -- **Lasso** (default; draw a loose loop, Alt+drag cuts
+   out), **Brush**, **Magic wand** (click a colour patch, tolerance slider),
+   **Eraser**. *Grow mask* adds a margin. *Advanced* has auto-detect for
+   vivid blobs and the fill style.
+3. **Remove it** -- shows the result with **Before / Split / After**; drag
+   the split line to compare. If you edit the mask, the panel tells you to
+   press Remove again.
+4. **Save** -- writes a copy (default `<input>_cleaned.laz`) via streaming
+   RGB updates; refuses to save from a large-cloud preview and refuses to
+   overwrite the input.
+
+Navigation: mouse wheel zooms, right-drag / middle-drag / Space+drag pans,
+`F` fits. Shortcuts: `L` `B` `W` `E` tools, `[` `]` brush size, `Enter`
+remove, `C` cycles before/split/after, `M` toggles the mask, `Ctrl+Z` undo.
+
+**Large clouds** (over 1.5M points) open as a strided preview. Pick
+**Zoom into region** and drag a box around the ghost to load that area at
+full resolution; edit and save from there.
 
 The strict invariant holds everywhere: only the RGB of masked points changes;
 XYZ, intensity, classification, GPS time and all other points stay
@@ -215,7 +228,7 @@ python -m cloud_inpaint inpaint INPUT.laz OUTPUT.laz
     [--origin X Y Z] [--bbox XMIN YMIN XMAX YMAX]
     [--mask-image MASK.png] [--mask-box U0 V0 U1 V1]
     [--auto-detect [--threshold T] [--min-area N] [--dilate N]]
-    [--preview BEFORE_AFTER.png] [--no-texture]
+    [--preview BEFORE_AFTER.png] [--no-texture]   # --no-texture = smooth fill
 
 python -m cloud_inpaint export-view INPUT.laz VIEW.png
     [--mode ...] [--plane ...] [--pixel-size S] [--origin X Y Z]
@@ -234,9 +247,9 @@ masks are defined in view pixels.
 
 ## Example
 
-See `examples/make_example.py` — it builds a synthetic textured wall (made-up
-coordinates around N 1000 / E 2000 / Z 100), paints a bright ghost person
-onto the RGB, and produces the before/after image shown at the top:
+`examples/make_example.py` builds the GUI demo facade, masks both ghosts
+with loose boxes (what a lasso does) and writes the three-panel image at the
+top (before | smooth | clone):
 
 ```bash
 python examples/make_example.py   # writes docs/example_before_after.png
